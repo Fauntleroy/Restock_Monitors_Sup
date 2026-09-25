@@ -44,7 +44,7 @@ const REGIONS = {
   UK: { label:'Supreme UK', flag:'🇬🇧', baseUrl:'https://uk.supreme.com', collections:['all','shoes'], currency:'GBP', webhookKey:'UK' },
   EU: { label:'Supreme EU', flag:'🇪🇺', baseUrl:'https://eu.supreme.com', collections:['all','shoes'], currency:'EUR', webhookKey:'EU' },
   JP: { label:'Supreme JP', flag:'🇯🇵', baseUrl:'https://jp.supreme.com', collections:['all','shoes'], currency:'JPY', webhookKey:'JP' },
-  ASIA: { label:'Supreme Asia', flag:'🌏', baseUrl:'https://shop.supreme.com', collections:['all','shoes'], currency:'SGD', webhookKey:'ASIA' },
+  ASIA: { label:'Supreme Asia', flag:'🌏', baseUrl:'https://shop.supreme.com', collections:['all','shoes'], currency:'KRW', webhookKey:'ASIA' },
 };
 
 // ACTIVE_REGIONS env var controls which regions this instance monitors
@@ -131,7 +131,7 @@ function isOvernightHours() {
 // ─── CURRENCY & EXCHANGE RATES ──────────────────────────────────────────────
 // Converts Grailed/StockX USD prices → local currency. Refreshed once per day.
 
-const CURRENCY_SYMBOLS = { USD: '$', GBP: '£', EUR: '€', JPY: '¥', SGD: 'S$' };
+const CURRENCY_SYMBOLS = { USD: '$', GBP: '£', EUR: '€', JPY: '¥', SGD: 'S$', KRW: '₩' };
 
 let exchangeRates = {};
 let exchangeRatesUpdatedAt = 0;
@@ -872,8 +872,8 @@ async function postRestockAlert({ region, productTitle, colorway, category, prod
     sizeResale[size] = isConverted ? convertUSD(price, currCode) : price;
   }
 
-  const fmtP = n => n != null ? `${sym}${Number(n).toFixed(0)}` : null;
-  const fmtR = n => n != null ? `${approx}${sym}${Number(n).toFixed(0)}` : null;
+  const fmtP = n => n != null ? `${sym}${Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })}` : null;
+  const fmtR = n => n != null ? `${approx}${sym}${Number(n).toLocaleString('en-US', { maximumFractionDigits: 0 })}` : null;
   const resaleLabel = source === 'StockX (KicksDB)' ? '💰 Avg (StockX)' : source === 'Grailed (ask)' ? '💰 Avg Ask (Grailed)' : '💰 Avg Resale (Grailed)';
   const hasData = overallResale != null || Object.values(sizeResale).some(p => p != null);
 
