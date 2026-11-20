@@ -38,6 +38,8 @@ const SHOP_META = {
 };
 
 // A domain may appear more than once (one entry per collection).
+// Entries with "pokemon" in the handle are tagged brand Pokémon; the sealed
+// keyword + graded-slab filters apply to every game the same way.
 const DEFAULT_SHOPS = [
   'collectorstore.com/one-piece-card',
   'collectorstore.com/games-one-piece',
@@ -47,6 +49,12 @@ const DEFAULT_SHOPS = [
   'safari-zone.com/one-piece-tcg',
   'gamersguildaz.com/one-piece-tcg',
   '763collectibles.com/one-piece',
+  'collectorstore.com/games-pokemon',
+  'facetofacegames.com/pokemon-sealed',
+  'totalcards.net/pokemon',
+  'fugitivetoys.com/pokemon-cards',
+  'safari-zone.com/pokemon',
+  '763collectibles.com/pokemon',
 ];
 
 const SHOPS = (process.env.TCG_SHOPS
@@ -57,17 +65,18 @@ const SHOPS = (process.env.TCG_SHOPS
   const domain = slash === -1 ? entry : entry.slice(0, slash);
   const handle = slash === -1 ? 'all' : entry.slice(slash + 1);
   const meta = SHOP_META[domain] || { label: domain.replace(/^(store|www)\./, ''), currency: 'USD' };
-  return { key: `${domain}/${handle}`, domain, handle, baseUrl: `https://${domain}`, ...meta };
+  const game = /pokemon/i.test(handle) ? 'Pokémon' : 'One Piece';
+  return { key: `${domain}/${handle}`, domain, handle, game, baseUrl: `https://${domain}`, ...meta };
 });
 
 // Sealed product only by default — card singles restock constantly and would
 // flood the channel. Title must contain at least one keyword (case-insens).
 const KEYWORDS = (process.env.TCG_KEYWORDS ||
-  'booster,box,deck,display,bundle,collection,tin,case,carton,starter,premium,treasure,pack'
+  'booster,box,deck,display,bundle,collection,tin,case,carton,starter,premium,treasure,pack,elite trainer,etb,blister'
 ).split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
 
 // Aftermarket noise filter — graded slabs etc. are resale listings, not retail.
-const EXCLUDES = (process.env.TCG_EXCLUDE || 'psa,bgs,cgc,graded,slab')
+const EXCLUDES = (process.env.TCG_EXCLUDE || 'psa,bgs,cgc,graded,slab,beckett')
   .split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
 
 // ─── MSRP BASELINE ───────────────────────────────────────────────────────────
@@ -93,6 +102,16 @@ const MSRP_TABLE = process.env.TCG_MSRP
     }).filter(([k, v]) => k && Number.isFinite(v))
   : DEFAULT_MSRP;
 
+// Pokémon English retail (USD) — same first-match-wins substring rules.
+const POKEMON_MSRP = [
+  ['booster box',     161.64], // 36 packs × $4.49
+  ['elite trainer',   49.99],
+  ['etb',             49.99],
+  ['booster bundle',  26.94],  // 6 packs
+  ['sleeved booster', 5.29],
+  ['booster pack',    4.49],
+];
+
 // Static USD→shop-currency factors — a red/green flag doesn't need live FX.
 const FX = { USD: 1, CAD: 1.40, GBP: 0.80, EUR: 0.92 };
 if (process.env.TCG_FX) {
@@ -106,11 +125,12 @@ if (process.env.TCG_FX) {
 const IMPORT_RE = /japanese|japan\b|\bjpn?\b|chinese|\bcn\b|korean|\bkr\b/i;
 const MSRP_TOLERANCE = Number(process.env.TCG_MSRP_TOLERANCE ?? 1.15);
 
-function msrpAssess(title, price, currency) {
+function msrpAssess(title, price, currency, game) {
   if (!Number.isFinite(price)) return null;
   if (IMPORT_RE.test(title || '')) return { kind: 'import' };
   const t = (title || '').toLowerCase();
-  const hit = MSRP_TABLE.find(([pat]) => t.includes(pat));
+  const table = game === 'Pokémon' ? POKEMON_MSRP : MSRP_TABLE;
+  const hit = table.find(([pat]) => t.includes(pat));
   if (!hit) return null;
   const local = hit[1] * (FX[currency] ?? 1);
   const pct = Math.round(((price - local) / local) * 100);
@@ -120,7 +140,12 @@ function msrpAssess(title, price, currency) {
 // Best Buy official Products API — the true RETAIL source (MSRP + real ATC
 // links). Dormant until BESTBUY_API_KEY is set (free: developer.bestbuy.com).
 const BESTBUY_API_KEY = process.env.BESTBUY_API_KEY || '';
-const BESTBUY_QUERY   = process.env.BESTBUY_QUERY || 'one piece card game';
+const BESTBUY_QUERIES = (process.env.BESTBUY_QUERY || 'one piece card game,pokemon trading card')
+  .split(',').map(q => q.trim()).filter(Boolean);
+
+// Retail focus: reseller-priced listings (red-flagged over MSRP) are dropped
+// from alerts by default. Set TCG_RETAIL_ONLY=0 to see everything again.
+const RETAIL_ONLY = (process.env.TCG_RETAIL_ONLY ?? '1') !== '0';
 const BESTBUY_SHOP    = { key: 'bestbuy', label: 'Best Buy', short: 'BEST BUY', currency: 'USD', baseUrl: 'https://www.bestbuy.com' };
 
 const SLOW_POLL_MS     = Number(process.env.SLOW_POLL_MS ?? 30 * 1000);
@@ -285,8 +310,9 @@ function isCoolingDown(key) {
 
 // ─── DISCORD ─────────────────────────────────────────────────────────────────
 
-async function sendDiscordAlert(embed) {
-  if (!WEBHOOK || WEBHOOK.startsWith('PASTE')) return;
+async function sendDiscordAlert(embed, hookOverride) {
+  const WEBHOOK_URL = hookOverride || WEBHOOK;
+  if (!WEBHOOK_URL || WEBHOOK_URL.startsWith('PASTE')) return;
 
   if (embed.fields) {
     for (const f of embed.fields) {
@@ -294,7 +320,7 @@ async function sendDiscordAlert(embed) {
     }
   }
 
-  const res = await fetch(WEBHOOK, {
+  const res = await fetch(WEBHOOK_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username: ALERT_USERNAME, avatar_url: ALERT_AVATAR_URL, embeds: [embed] }),
@@ -305,7 +331,7 @@ async function sendDiscordAlert(embed) {
     const wait = ((data.retry_after || 2) + 0.5) * 1000;
     console.log(`[Discord] Rate limited — waiting ${Math.round(wait)}ms`);
     await new Promise(r => setTimeout(r, wait));
-    return sendDiscordAlert(embed);
+    return sendDiscordAlert(embed, hookOverride);
   }
 
   if (res.status === 400) {
@@ -350,7 +376,11 @@ async function sendAlert(shop, product, isNew) {
   const priceDisplay = Number.isFinite(minPrice) ? `${symbol}${minPrice.toFixed(2)}` : 'N/A';
 
   // Retail check: red when priced above MSRP, green at/under, globe for imports
-  const assess = msrpAssess(product.title, minPrice, shop.currency);
+  const assess = msrpAssess(product.title, minPrice, shop.currency, shop.game);
+  if (RETAIL_ONLY && assess?.kind === 'over') {
+    console.log(`[${ts()}][${shop.key}] 🔇 reseller-priced, skipped: ${product.title} (${priceDisplay})`);
+    return;
+  }
   let priceValue = priceDisplay;
   if (assess?.kind === 'import') {
     priceValue = `${priceDisplay} · 🌍 import`;
@@ -410,7 +440,7 @@ async function sendAlert(shop, product, isNew) {
   };
 
   postToCalendar({
-    brand:  'One Piece',
+    brand:  shop.game || 'One Piece',
     region: shop.short || shop.label,
     name:   product.title,
     price:  priceDisplay !== 'N/A'
@@ -426,7 +456,11 @@ async function sendAlert(shop, product, isNew) {
     kind:   isNew ? 'new' : 'restock',
   }); // fire-and-forget
 
-  await sendDiscordAlert(embed);
+  // Pokémon alerts can route to their own channel; fall back to the main hook
+  const hook = shop.game === 'Pokémon' && process.env.TCG_WEBHOOK_POKEMON
+    ? process.env.TCG_WEBHOOK_POKEMON
+    : undefined;
+  await sendDiscordAlert(embed, hook);
   console.log(`[${ts()}][${shop.key}] 📣 ${tag}: ${product.title}`);
 }
 
@@ -476,47 +510,52 @@ async function checkShop(shop) {
 // ─── BEST BUY (official Products API) ────────────────────────────────────────
 
 async function checkBestBuy() {
-  try {
-    const url = `https://api.bestbuy.com/v1/products((search=${encodeURIComponent(BESTBUY_QUERY)}))` +
-      `?apiKey=${BESTBUY_API_KEY}&format=json&pageSize=100` +
-      `&show=sku,name,salePrice,onlineAvailability,url,image,addToCartUrl`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const json = await res.json();
-    const items = (json.products || []).filter(p =>
-      /one\s?piece/i.test(p.name || '') && matchesKeywords(p.name)
-    );
+  for (const query of BESTBUY_QUERIES) {
+    const isPokemon = /pokemon/i.test(query);
+    const game = isPokemon ? 'Pokémon' : 'One Piece';
+    const shopKey = `bestbuy/${isPokemon ? 'pokemon' : 'one-piece'}`;
+    try {
+      const url = `https://api.bestbuy.com/v1/products((search=${encodeURIComponent(query)}))` +
+        `?apiKey=${BESTBUY_API_KEY}&format=json&pageSize=100` +
+        `&show=sku,name,salePrice,onlineAvailability,url,image,addToCartUrl`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const nameRe = isPokemon ? /pok[eé]mon/i : /one\s?piece/i;
+      const items = (json.products || []).filter(p => nameRe.test(p.name || '') && matchesKeywords(p.name));
 
-    const prevShop = snapshot[BESTBUY_SHOP.key] || {};
-    const firstSync = Object.keys(prevShop).length === 0;
-    const newShop = {};
+      const prevShop = snapshot[shopKey] || {};
+      const firstSync = Object.keys(prevShop).length === 0;
+      const newShop = {};
 
-    for (const item of items) {
-      const pid = String(item.sku);
-      const available = !!item.onlineAvailability;
-      const prevProduct = prevShop[pid];
-      newShop[pid] = { title: item.name, variants: { [pid]: available } };
+      for (const item of items) {
+        const pid = String(item.sku);
+        const available = !!item.onlineAvailability;
+        const prevProduct = prevShop[pid];
+        newShop[pid] = { title: item.name, variants: { [pid]: available } };
 
-      const wasAvailable = prevProduct?.variants?.[pid];
-      const isNew = !prevProduct;
-      if ((isNew && available && !firstSync) || (available && wasAvailable === false)) {
-        // Synthesize a Shopify-shaped product so sendAlert just works
-        await sendAlert(BESTBUY_SHOP, {
-          id: pid,
-          title: item.name,
-          handle: null,
-          urlOverride: item.url,
-          atcOverride: item.addToCartUrl || item.url,
-          variants: [{ id: pid, title: 'Default', available, price: item.salePrice }],
-          images: item.image ? [{ src: item.image }] : [],
-        }, isNew);
+        const wasAvailable = prevProduct?.variants?.[pid];
+        const isNew = !prevProduct;
+        if ((isNew && available && !firstSync) || (available && wasAvailable === false)) {
+          // Synthesize a Shopify-shaped product so sendAlert just works
+          await sendAlert({ ...BESTBUY_SHOP, game }, {
+            id: pid,
+            title: item.name,
+            handle: null,
+            urlOverride: item.url,
+            atcOverride: item.addToCartUrl || item.url,
+            variants: [{ id: pid, title: 'Default', available, price: item.salePrice }],
+            images: item.image ? [{ src: item.image }] : [],
+          }, isNew);
+        }
       }
-    }
 
-    snapshot[BESTBUY_SHOP.key] = newShop;
-    console.log(`[${ts()}][bestbuy] ${items.length} retail listings${firstSync ? ' (baseline synced)' : ''}`);
-  } catch (err) {
-    console.error(`[${ts()}][bestbuy] Error: ${err.message}`);
+      snapshot[shopKey] = newShop;
+      console.log(`[${ts()}][${shopKey}] ${items.length} retail listings${firstSync ? ' (baseline synced)' : ''}`);
+    } catch (err) {
+      console.error(`[${ts()}][${shopKey}] Error: ${err.message}`);
+    }
+    await new Promise(r => setTimeout(r, 300)); // stay under 5 req/s
   }
 }
 
