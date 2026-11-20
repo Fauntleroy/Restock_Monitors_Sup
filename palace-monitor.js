@@ -263,6 +263,149 @@ async function fetchProducts(region) {
   return allProducts;
 }
 
+// ─── HTML SCRAPER (NEW COLLECTION) ──────────────────────────────────────────
+// Palace's Hydrogen storefront restricts new-drop products from the public
+// Storefront API — collection(handle:"new") returns empty via GraphQL.
+// The products DO appear in the server-rendered HTML inside React Router's
+// turbo-stream encoding.  We scrape palaceskateboards.com/collections/new,
+// decode the turbo-stream, and normalise into the same shape fetchProducts()
+// returns so checkRegion() can merge them transparently.
+
+function decodeTurboStream(raw) {
+  const data = JSON.parse(raw);
+  const cache = new Map();
+
+  function decode(idx, depth) {
+    if (depth > 40) return undefined;
+    if (typeof idx !== 'number') {
+      if (typeof idx === 'string' || typeof idx === 'boolean') return idx;
+      if (idx === null || idx === undefined) return idx;
+      if (Array.isArray(idx)) return idx.map(v => decode(v, depth + 1));
+      if (typeof idx === 'object') {
+        const result = {};
+        for (const [k, v] of Object.entries(idx)) {
+          const key = k.startsWith('_') ? String(decode(parseInt(k.slice(1)), depth + 1)) : k;
+          result[key] = decode(v, depth + 1);
+        }
+        return result;
+      }
+      return idx;
+    }
+    if (idx === -5) return undefined;
+    if (idx === -4) return null;
+    if (idx <= -3) return undefined;
+    if (idx >= data.length) return undefined;
+    if (cache.has(idx)) return cache.get(idx);
+    cache.set(idx, undefined);
+    const result = decode(data[idx], depth + 1);
+    cache.set(idx, result);
+    return result;
+  }
+
+  return decode(0, 0);
+}
+
+function normalizeHTMLProduct(p) {
+  const firstVariant = p.variants?.nodes?.[0];
+  const imageUrl = firstVariant?.image?.url || null;
+  const price = firstVariant?.price;
+
+  return {
+    id: p.id,
+    title: p.title,
+    handle: p.handle,
+    productType: p.productType || '',
+    availableForSale: p.availableForSale,
+    priceRange: {
+      minVariantPrice: price || { amount: '0', currencyCode: 'GBP' },
+    },
+    variants: {
+      edges: (p.variants?.nodes || []).map(v => ({
+        node: {
+          id: v.id,
+          title: v.selectedOptions?.map(o => o.value).join(' / ') || 'One Size',
+          availableForSale: v.availableForSale,
+          price: v.price,
+        },
+      })),
+    },
+    images: {
+      edges: imageUrl ? [{ node: { url: imageUrl } }] : [],
+    },
+  };
+}
+
+function fxRate(currency) {
+  if (currency === 'USD') return 1;
+  return exchangeRates[currency] || null;
+}
+
+function convertProductCurrency(product, targetCurrency) {
+  const src = product.priceRange?.minVariantPrice?.currencyCode;
+  if (!src || src === targetCurrency) return product;
+  const srcRate = fxRate(src);
+  const tgtRate = fxRate(targetCurrency);
+  if (!srcRate || !tgtRate) return product;
+
+  const ratio = tgtRate / srcRate;
+  const converted = JSON.parse(JSON.stringify(product));
+
+  converted.priceRange.minVariantPrice.amount = String(Math.round(Number(converted.priceRange.minVariantPrice.amount) * ratio));
+  converted.priceRange.minVariantPrice.currencyCode = targetCurrency;
+
+  for (const edge of converted.variants.edges) {
+    if (edge.node.price) {
+      edge.node.price.amount = String(Math.round(Number(edge.node.price.amount) * ratio));
+      edge.node.price.currencyCode = targetCurrency;
+    }
+  }
+  return converted;
+}
+
+const NEW_COLLECTION_URL = 'https://palaceskateboards.com/collections/new';
+let htmlNewCache = { products: [], fetchedAt: 0 };
+
+async function fetchNewProductsHTML() {
+  if (htmlNewCache.products.length > 0 && Date.now() - htmlNewCache.fetchedAt < 30_000) {
+    return htmlNewCache.products;
+  }
+
+  const proxy = proxyPool.next();
+  const agent = proxy ? new HttpsProxyAgent(proxy.url) : undefined;
+
+  const res = await fetch(NEW_COLLECTION_URL, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    agent,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+    redirect: 'follow',
+  });
+
+  if (!res.ok) throw new Error(`HTML ${res.status}`);
+  const html = await res.text();
+
+  const match = html.match(/streamController\.enqueue\("([\s\S]*?)"\);/);
+  if (!match) throw new Error('No turbo-stream data in HTML');
+
+  const raw = JSON.parse('"' + match[1] + '"');
+  const decoded = decodeTurboStream(raw);
+
+  const routeKey = Object.keys(decoded?.loaderData || {}).find(k => k.includes('collections'));
+  if (!routeKey) throw new Error('No collections route in turbo-stream');
+
+  const collection = decoded.loaderData[routeKey]?.collection;
+  if (!collection?.products?.edges) throw new Error('No products in turbo-stream');
+
+  const products = collection.products.edges.map(e => normalizeHTMLProduct(e.node || e));
+
+  htmlNewCache = { products, fetchedAt: Date.now() };
+  console.log(`[${ts()}] [HTML] Fetched ${products.length} products from /collections/new`);
+  return products;
+}
+
 // ─── RESALE CACHE ───────────────────────────────────────────────────────────
 // Resale data is fetched in bulk every 12 hours, NOT on each alert.
 // This keeps API usage low and alerts instant (no waiting for lookups).
@@ -575,12 +718,20 @@ async function sendAlert(region, product, variants, isNew) {
 
 // ─── MONITOR LOGIC ───────────────────────────────────────────────────────────
 
-async function checkRegion(regionKey, region) {
+async function checkRegion(regionKey, region, htmlNewProducts = []) {
   try {
-    const products = await fetchProducts(region);
+    const graphqlProducts = await fetchProducts(region);
 
+    // Merge: GraphQL "all" + HTML "new" (dedup by product ID, GraphQL wins on overlap)
+    const seen = new Set(graphqlProducts.map(p => p.id));
+    const htmlOnly = htmlNewProducts
+      .filter(p => !seen.has(p.id))
+      .map(p => convertProductCurrency(p, region.currency));
+    const products = [...graphqlProducts, ...htmlOnly];
+
+    const srcLabel = htmlOnly.length ? ` (+${htmlOnly.length} from HTML)` : '';
     const sample = products.slice(0, 3).map(p => p.title);
-    console.log(`[${ts()}][${regionKey}] ${products.length} products | Sample: ${sample.join(' | ')}`);
+    console.log(`[${ts()}][${regionKey}] ${products.length} products${srcLabel} | Sample: ${sample.join(' | ')}`);
 
     const prevRegion = snapshot[regionKey] || {};
     const newRegion = {};
@@ -645,8 +796,16 @@ async function pollCycle() {
     return WEBHOOKS[key] && !WEBHOOKS[key].startsWith('PASTE');
   });
 
+  // Fetch "new" collection via HTML scrape (shared across all regions)
+  let htmlNewProducts = [];
+  try {
+    htmlNewProducts = await fetchNewProductsHTML();
+  } catch (err) {
+    console.warn(`[${ts()}] [HTML] Scrape failed: ${err.message}`);
+  }
+
   for (const [key, region] of regionsToCheck) {
-    await checkRegion(key, region);
+    await checkRegion(key, region, htmlNewProducts);
   }
 }
 
