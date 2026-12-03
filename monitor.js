@@ -74,12 +74,11 @@ const RESALE_REFRESH_MS = 12 * 60 * 60 * 1000;  // refresh resale cache every 12
 const RESALE_DELAY_MS   = 1000;                   // 1s between lookups
 
 // Wave mode: Thursday window during which wave polling auto-engages
-// regardless of activity (in ET). Default 10:50–11:30 ET covers the 11:00
-// drop with a tight buffer. Bump to 10:00–12:00 ET (7am–9am PT) if you want
-// a wider proxy-on buffer for slow drops or pre-drop catches.
-const WAVE_START_HOUR   = Number(process.env.WAVE_START_HOUR ?? 10);
+// regardless of activity (in ET). Default 7:00–9:00 ET covers the 8:00
+// drop with a 1-hour buffer on each side.
+const WAVE_START_HOUR   = Number(process.env.WAVE_START_HOUR ?? 7);
 const WAVE_START_MIN    = Number(process.env.WAVE_START_MIN  ?? 0);
-const WAVE_END_HOUR     = Number(process.env.WAVE_END_HOUR   ?? 12);
+const WAVE_END_HOUR     = Number(process.env.WAVE_END_HOUR   ?? 9);
 const WAVE_END_MIN      = Number(process.env.WAVE_END_MIN    ?? 0);
 const WAVE_COOLDOWN_MS  = Number(process.env.WAVE_COOLDOWN_MS ?? 5 * 60 * 1000); // extend wave Nm after last restock
 

@@ -26,7 +26,7 @@ import { buildRecapFlyer } from './recap-flyer.js';
 
 // ─── CONFIG (env-tunable) ────────────────────────────────────────────────────
 
-const DROP_HOUR             = Number(process.env.DROP_HOUR ?? 11);
+const DROP_HOUR             = Number(process.env.DROP_HOUR ?? 8);
 const DROP_MIN              = Number(process.env.DROP_MIN ?? 0);
 // Recap timing: RECAP1 = quick recap shortly after drop.
 // RECAP2 = fuller picture later. Set either to 0 to disable that recap.

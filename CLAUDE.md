@@ -81,8 +81,8 @@ The Supreme monitor switches between two polling rates automatically:
 
 ## Drop schedules
 
-- **US, UK, EU, Asia** — Thursday 11:00 ET (simultaneous global drop). The
-  hardcoded `checkWaveStatus()` window of `10:50–11:30 ET` covers all four.
+- **US, UK, EU, Asia** — Thursday 8:00 ET (simultaneous global drop). The
+  `checkWaveStatus()` window defaults to `7:00–9:00 ET` to cover the drop.
 - **JP** — Saturday. **NOT** in the current wave window. JP burst threshold
   stays at quiet (10) on Saturday → could silently suppress a real 70-item
   JP drop. Open item: add Saturday JST wave window.
