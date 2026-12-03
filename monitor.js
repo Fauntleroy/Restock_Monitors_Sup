@@ -87,11 +87,13 @@ const WAVE_COOLDOWN_MS  = Number(process.env.WAVE_COOLDOWN_MS ?? 5 * 60 * 1000);
 
 let inWave        = false;
 let lastRestockAt = 0;
+const regionBackoff = {};
 
 function onRestockDetected() {
   lastRestockAt = Date.now();
   if (!inWave) {
     inWave = true;
+    Object.keys(regionBackoff).forEach(k => delete regionBackoff[k]);
     console.log(`[${ts()}] 🌊 Wave mode ON`);
   }
 }
@@ -111,6 +113,7 @@ function checkWaveStatus() {
   if (inWindow && !inWave) {
     inWave = true;
     lastRestockAt = Date.now();
+    Object.keys(regionBackoff).forEach(k => delete regionBackoff[k]);
     console.log(`[${ts()}] 📅 📅 Thursday drop window open — wave mode ON`);
   } else if (inWave && !inWindow && Date.now() - lastRestockAt > WAVE_COOLDOWN_MS) {
     inWave = false;
@@ -1047,8 +1050,6 @@ function loadSnapshot() {
 
 // ─── STOCK CHECK ──────────────────────────────────────────────────────────────
 
-const regionBackoff = {};
-
 async function checkStock(region) {
   const rk = region.webhookKey;
   const bo = regionBackoff[rk];
@@ -1058,6 +1059,10 @@ async function checkStock(region) {
   const { products, complete, softIncomplete } = await fetchAllProducts(region);
 
   if (products.length < 10) {
+    if (inWave) {
+      console.warn(`[${ts()}][${rk}] Too few products (${products.length}) — wave mode, retrying next cycle (no backoff)`);
+      return;
+    }
     const prev = regionBackoff[rk] || { streak: 0 };
     prev.streak++;
     const delaySec = Math.min(prev.streak * 10, 60);
