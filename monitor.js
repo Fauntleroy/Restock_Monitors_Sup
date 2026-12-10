@@ -99,12 +99,11 @@ function onRestockDetected() {
 
 function checkWaveStatus() {
   const now = new Date();
-  // Convert to ET (UTC-4 during summer / EDT)
-  const etOffset = -4;
-  const et = new Date(now.getTime() + etOffset * 60 * 60 * 1000);
-  const h = et.getUTCHours();
-  const m = et.getUTCMinutes();
-  const isThursday = et.getUTCDay() === 4;
+  const etStr = now.toLocaleString('en-US', { timeZone: 'America/New_York' });
+  const et = new Date(etStr);
+  const h = et.getHours();
+  const m = et.getMinutes();
+  const isThursday = et.getDay() === 4;
   const inWindow = isThursday &&
     (h > WAVE_START_HOUR || (h === WAVE_START_HOUR && m >= WAVE_START_MIN)) &&
     (h < WAVE_END_HOUR   || (h === WAVE_END_HOUR   && m <  WAVE_END_MIN));
@@ -123,8 +122,8 @@ function checkWaveStatus() {
 // Returns true when the current time falls inside the overnight window
 // (NIGHT_START_HOUR..NIGHT_END_HOUR in ET). Handles the midnight wrap.
 function isOvernightHours() {
-  const et = new Date(Date.now() + (-4) * 60 * 60 * 1000);
-  const h = et.getUTCHours();
+  const etStr = new Date().toLocaleString('en-US', { timeZone: 'America/New_York' });
+  const h = new Date(etStr).getHours();
   if (NIGHT_START_HOUR === NIGHT_END_HOUR) return false;
   if (NIGHT_START_HOUR > NIGHT_END_HOUR)   return h >= NIGHT_START_HOUR || h < NIGHT_END_HOUR;
   return h >= NIGHT_START_HOUR && h < NIGHT_END_HOUR;
