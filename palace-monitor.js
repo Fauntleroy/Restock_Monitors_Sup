@@ -141,6 +141,7 @@ function convertUSD(amount, toCurrency) {
 // ─── STATE ───────────────────────────────────────────────────────────────────
 
 let snapshot    = {};  // { regionKey: { productId: { title, variants: { variantId: available } } } }
+let snapshotFileExisted = false;
 let cooldowns   = {};  // { "region:title": timestamp }
 let resaleCache = {};  // { "product title": { avg, low, high, count, url, fetchedAt } }
 
@@ -465,6 +466,7 @@ async function resaleCacheLoop() {
 function loadSnapshot() {
   try {
     if (fs.existsSync(SNAPSHOT_FILE)) {
+      snapshotFileExisted = true;
       snapshot = JSON.parse(fs.readFileSync(SNAPSHOT_FILE, 'utf8'));
       console.log(`[Snapshot] Loaded from ${SNAPSHOT_FILE}`);
     }
@@ -689,8 +691,11 @@ async function checkRegion(regionKey, region, htmlNewProducts = []) {
       newRegion[pid] = { title: product.title, type: product.productType, variants: variantMap };
 
       if (!prevProduct) {
-        // New product — only alert if it has stock and snapshot isn't empty (first run)
-        if (product.availableForSale && Object.keys(prevRegion).length > 0) {
+        // Alert on new in-stock products. Skip only on genuine first boot
+        // (no snapshot file). If the file existed but the region was empty
+        // (broken API saved 0 products), treat it as catch-up and alert.
+        const isFirstBoot = Object.keys(prevRegion).length === 0 && !snapshotFileExisted;
+        if (product.availableForSale && !isFirstBoot) {
           await sendAlert(region, product, variants, true);
         }
         continue;
@@ -710,8 +715,12 @@ async function checkRegion(regionKey, region, htmlNewProducts = []) {
       }
     }
 
-    snapshot[regionKey] = newRegion;
-    saveSnapshot();
+    if (Object.keys(newRegion).length > 0) {
+      snapshot[regionKey] = newRegion;
+      saveSnapshot();
+    } else {
+      console.warn(`[${ts()}][${regionKey}] 0 products — keeping previous snapshot`);
+    }
 
   } catch (err) {
     console.error(`[${ts()}][${regionKey}] Error: ${err.message}`);
