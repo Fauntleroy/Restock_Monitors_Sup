@@ -1,6 +1,6 @@
 // Palace Skateboards Restock Monitor
-// Uses Shopify Storefront GraphQL API (no auth required)
-// Regions: US, UK, EU, JP
+// Scrapes Hydrogen SSR HTML (turbo-stream) — Storefront GraphQL API is dead
+// Regions: US, UK, EU, JP, AU
 
 import fetch from 'node-fetch';
 import fs    from 'fs';
@@ -163,113 +163,16 @@ function checkWaveStatus() {
   }
 }
 
-// ─── GRAPHQL ─────────────────────────────────────────────────────────────────
+// ─── GRAPHQL (DEAD — Palace pulled all products from the public Storefront API
+// around Dec 2026. Kept as reference; all fetching now uses HTML scraping.) ───
 
-const PRODUCTS_QUERY = `
-  query ($cursor: String) {
-    collection(handle: "all") {
-      products(first: 250, after: $cursor) {
-        edges {
-          node {
-            id
-            title
-            handle
-            productType
-            availableForSale
-            createdAt
-            updatedAt
-            priceRange {
-              minVariantPrice { amount currencyCode }
-            }
-            variants(first: 30) {
-              edges {
-                node {
-                  id
-                  title
-                  availableForSale
-                  price { amount currencyCode }
-                }
-              }
-            }
-            images(first: 1) {
-              edges { node { url } }
-            }
-          }
-        }
-        pageInfo { hasNextPage endCursor }
-      }
-    }
-  }
-`;
-
-async function fetchProducts(region) {
-  const graphqlUrl = `${region.baseUrl}/api/2024-01/graphql.json`;
-  let allProducts = [];
-  let cursor = null;
-  let page = 0;
-
-  while (true) {
-    page++;
-    const proxy = proxyPool.next();
-    const agent = proxy ? new HttpsProxyAgent(proxy.url) : undefined;
-    const res = await fetch(graphqlUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-      },
-      body: JSON.stringify({
-        query: PRODUCTS_QUERY,
-        variables: { cursor },
-      }),
-      agent,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT),
-    });
-
-    if (res.status === 429 || res.status === 403 || res.status === 503) {
-      proxyPool.ban(proxy);
-      let body = '';
-      try { body = (await res.text()).slice(0, 200); } catch {}
-      const via   = proxy ? proxy.url.replace(/:[^@:/]+@/, ':***@') : 'DIRECT (no proxy in use)';
-      const cfRay = res.headers.get('cf-ray')      || '-';
-      const ra    = res.headers.get('retry-after') || '-';
-      const srv   = res.headers.get('server')      || '-';
-      console.warn(`[Blocked] ${res.status} ${graphqlUrl} | via=${via} | server=${srv} | cf-ray=${cfRay} | retry-after=${ra} | body="${body.replace(/\s+/g, ' ').trim()}"`);
-      throw new Error(`Blocked: ${res.status}`);
-    }
-    if (!res.ok) {
-      proxyPool.ban(proxy);
-      throw new Error(`HTTP ${res.status}`);
-    }
-    proxyPool.ok(proxy);
-
-    const json = await res.json();
-    const collection = json?.data?.collection;
-    if (!collection) throw new Error('No collection data');
-
-    const products = collection.products.edges.map(e => e.node);
-    allProducts.push(...products);
-
-    if (collection.products.pageInfo.hasNextPage) {
-      cursor = collection.products.pageInfo.endCursor;
-    } else {
-      break;
-    }
-
-    // Safety: max 5 pages
-    if (page >= 5) break;
-  }
-
-  return allProducts;
-}
-
-// ─── HTML SCRAPER (NEW COLLECTION) ──────────────────────────────────────────
-// Palace's Hydrogen storefront restricts new-drop products from the public
-// Storefront API — collection(handle:"new") returns empty via GraphQL.
-// The products DO appear in the server-rendered HTML inside React Router's
-// turbo-stream encoding.  We scrape palaceskateboards.com/collections/new,
-// decode the turbo-stream, and normalise into the same shape fetchProducts()
-// returns so checkRegion() can merge them transparently.
+// ─── HTML SCRAPER ───────────────────────────────────────────────────────────
+// Palace's Hydrogen storefront restricts all products from the public
+// Storefront API (GraphQL returns 0 products for every collection).
+// Products appear in the server-rendered HTML inside React Router's
+// turbo-stream encoding.  We scrape each region's /collections/all with
+// cursor pagination (30 products per page), decode the turbo-stream,
+// and normalise into the same shape the old GraphQL fetcher returned.
 
 function decodeTurboStream(raw) {
   const data = JSON.parse(raw);
@@ -362,31 +265,7 @@ function convertProductCurrency(product, targetCurrency) {
   return converted;
 }
 
-const NEW_COLLECTION_URL = 'https://palaceskateboards.com/collections/new';
-let htmlNewCache = { products: [], fetchedAt: 0 };
-
-async function fetchNewProductsHTML() {
-  if (htmlNewCache.products.length > 0 && Date.now() - htmlNewCache.fetchedAt < 30_000) {
-    return htmlNewCache.products;
-  }
-
-  const proxy = proxyPool.next();
-  const agent = proxy ? new HttpsProxyAgent(proxy.url) : undefined;
-
-  const res = await fetch(NEW_COLLECTION_URL, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml',
-      'Accept-Language': 'en-US,en;q=0.9',
-    },
-    agent,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT),
-    redirect: 'follow',
-  });
-
-  if (!res.ok) throw new Error(`HTML ${res.status}`);
-  const html = await res.text();
-
+function scrapeProductsFromHTML(html) {
   const match = html.match(/streamController\.enqueue\("([\s\S]*?)"\);/);
   if (!match) throw new Error('No turbo-stream data in HTML');
 
@@ -400,6 +279,67 @@ async function fetchNewProductsHTML() {
   if (!collection?.products?.edges) throw new Error('No products in turbo-stream');
 
   const products = collection.products.edges.map(e => normalizeHTMLProduct(e.node || e));
+  const pageInfo = collection.products.pageInfo || {};
+  return { products, hasNextPage: !!pageInfo.hasNextPage, endCursor: pageInfo.endCursor || null };
+}
+
+async function fetchPageHTML(url) {
+  const proxy = proxyPool.next();
+  const agent = proxy ? new HttpsProxyAgent(proxy.url) : undefined;
+  const res = await fetch(url, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml',
+      'Accept-Language': 'en-US,en;q=0.9',
+    },
+    agent,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT),
+    redirect: 'follow',
+  });
+  if (!res.ok) throw new Error(`HTML ${res.status}`);
+  return res.text();
+}
+
+async function fetchProductsHTML(region, collectionHandle = 'all') {
+  const allProducts = [];
+  const seenIds = new Set();
+  let cursor = null;
+  let page = 0;
+
+  while (true) {
+    page++;
+    const url = cursor
+      ? `${region.baseUrl}/collections/${collectionHandle}?cursor=${cursor}`
+      : `${region.baseUrl}/collections/${collectionHandle}`;
+
+    const html = await fetchPageHTML(url);
+    const { products, hasNextPage, endCursor } = scrapeProductsFromHTML(html);
+
+    for (const p of products) {
+      if (!seenIds.has(p.id)) {
+        seenIds.add(p.id);
+        allProducts.push(p);
+      }
+    }
+
+    if (!hasNextPage || !endCursor || page >= 15) break;
+    cursor = endCursor;
+  }
+
+  console.log(`[${ts()}][${region.webhookKey}] [HTML] ${allProducts.length} products from /${collectionHandle} (${page} pages)`);
+  return allProducts;
+}
+
+const NEW_COLLECTION_URL = 'https://palaceskateboards.com/collections/new';
+let htmlNewCache = { products: [], fetchedAt: 0 };
+
+async function fetchNewProductsHTML() {
+  if (htmlNewCache.products.length > 0 && Date.now() - htmlNewCache.fetchedAt < 30_000) {
+    return htmlNewCache.products;
+  }
+
+  const html = await fetchPageHTML(NEW_COLLECTION_URL);
+  const { products } = scrapeProductsFromHTML(html);
 
   htmlNewCache = { products, fetchedAt: Date.now() };
   console.log(`[${ts()}] [HTML] Fetched ${products.length} products from /collections/new`);
@@ -720,18 +660,18 @@ async function sendAlert(region, product, variants, isNew) {
 
 async function checkRegion(regionKey, region, htmlNewProducts = []) {
   try {
-    const graphqlProducts = await fetchProducts(region);
+    const regionProducts = await fetchProductsHTML(region);
 
-    // Merge: GraphQL "all" + HTML "new" (dedup by product ID, GraphQL wins on overlap)
-    const seen = new Set(graphqlProducts.map(p => p.id));
+    // Merge: region "all" + UK "new" (dedup by product ID, region wins on overlap)
+    const seen = new Set(regionProducts.map(p => p.id));
     const htmlOnly = htmlNewProducts
       .filter(p => !seen.has(p.id))
       .map(p => convertProductCurrency(p, region.currency));
-    const products = [...graphqlProducts, ...htmlOnly];
+    const products = [...regionProducts, ...htmlOnly];
 
-    const srcLabel = htmlOnly.length ? ` (+${htmlOnly.length} from HTML)` : '';
-    const sample = products.slice(0, 3).map(p => p.title);
-    console.log(`[${ts()}][${regionKey}] ${products.length} products${srcLabel} | Sample: ${sample.join(' | ')}`);
+    if (htmlOnly.length) {
+      console.log(`[${ts()}][${regionKey}] +${htmlOnly.length} extra from UK /new scrape`);
+    }
 
     const prevRegion = snapshot[regionKey] || {};
     const newRegion = {};
