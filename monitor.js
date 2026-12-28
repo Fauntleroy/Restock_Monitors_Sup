@@ -40,11 +40,11 @@ const WEBHOOKS = {
 };
 
 const REGIONS = {
-  US: { label:'Supreme US', flag:'🇺🇸', baseUrl:'https://us.supreme.com', collections:['all','shoes'], currency:'USD', webhookKey:'US', tz:'America/New_York' },
-  UK: { label:'Supreme UK', flag:'🇬🇧', baseUrl:'https://uk.supreme.com', collections:['all','shoes'], currency:'GBP', webhookKey:'UK' },
-  EU: { label:'Supreme EU', flag:'🇪🇺', baseUrl:'https://eu.supreme.com', collections:['all','shoes'], currency:'EUR', webhookKey:'EU' },
-  JP: { label:'Supreme JP', flag:'🇯🇵', baseUrl:'https://jp.supreme.com', collections:['all','shoes'], currency:'JPY', webhookKey:'JP' },
-  ASIA: { label:'Supreme Asia', flag:'🌏', baseUrl:'https://shop.supreme.com', collections:['all','shoes'], currency:'KRW', webhookKey:'ASIA' },
+  US: { label:'Supreme US', flag:'🇺🇸', baseUrl:'https://us.supreme.com', collections:['all'], currency:'USD', webhookKey:'US', tz:'America/New_York' },
+  UK: { label:'Supreme UK', flag:'🇬🇧', baseUrl:'https://uk.supreme.com', collections:['all'], currency:'GBP', webhookKey:'UK' },
+  EU: { label:'Supreme EU', flag:'🇪🇺', baseUrl:'https://eu.supreme.com', collections:['all'], currency:'EUR', webhookKey:'EU' },
+  JP: { label:'Supreme JP', flag:'🇯🇵', baseUrl:'https://jp.supreme.com', collections:['all'], currency:'JPY', webhookKey:'JP' },
+  ASIA: { label:'Supreme Asia', flag:'🌏', baseUrl:'https://shop.supreme.com', collections:['all'], currency:'KRW', webhookKey:'ASIA' },
 };
 
 // ACTIVE_REGIONS env var controls which regions this instance monitors
@@ -370,17 +370,10 @@ async function fetchAllProducts(region) {
         break;
       } catch (err) {
         fetchError = err;
-        // Skip retries on upstream rate-limit / block responses (429, 403,
-        // 503). Cloudflare/Shopify send retry-after values in the tens of
-        // seconds, so retrying in 3s just burns proxy bandwidth for
-        // guaranteed failures. Let the next natural poll try again.
-        if (err.message && err.message.startsWith('Blocked:')) {
-          console.warn(`[${ts()}][${region.webhookKey}] Page ${page} blocked — skipping retries to save proxy bandwidth`);
-          break;
-        }
         if (attempt < 3) {
-          console.warn(`[${ts()}][${region.webhookKey}] Page ${page} attempt ${attempt} failed — retrying in 3s...`);
-          await new Promise(r => setTimeout(r, 3000));
+          const delay = (err.message && err.message.startsWith('Blocked:')) ? 1000 : 3000;
+          console.warn(`[${ts()}][${region.webhookKey}] Page ${page} attempt ${attempt} ${err.message?.startsWith('Blocked:') ? 'blocked' : 'failed'} — retrying on fresh IP in ${delay/1000}s...`);
+          await new Promise(r => setTimeout(r, delay));
         }
       }
     }
