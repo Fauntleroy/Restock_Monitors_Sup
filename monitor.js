@@ -169,10 +169,14 @@ const pick   = arr => arr[Math.floor(Math.random() * arr.length)];
 const jitter = () => new Promise(r => setTimeout(r, 300 + Math.random() * 700));
 
 const UAS = [
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:123.0) Gecko/20100101 Firefox/123.0',
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.3 Safari/605.1.15',
+  { ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hints: { brand: '"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"', platform: '"Windows"' } },
+  { ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hints: { brand: '"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"', platform: '"macOS"' } },
+  { ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+    hints: { brand: '"Chromium";v="130", "Google Chrome";v="130", "Not_A Brand";v="24"', platform: '"Windows"' } },
+  { ua: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hints: { brand: '"Chromium";v="131", "Google Chrome";v="131", "Not_A Brand";v="24"', platform: '"Linux"' } },
 ];
 
 const LANGS = ['en-US,en;q=0.9', 'en-GB,en;q=0.9', 'en-US,en;q=0.8,es;q=0.6'];
@@ -248,19 +252,24 @@ async function fetchPage(url) {
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
 
   try {
+    const identity = pick(UAS);
     const res = await fetch(url, {
       headers: {
-        'User-Agent':                pick(UAS),
-        'Accept':                    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+        'User-Agent':                identity.ua,
+        'Accept':                    'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
         'Accept-Language':           pick(LANGS),
-        'Accept-Encoding':           'gzip, deflate, br',
+        'Accept-Encoding':           'gzip, deflate, br, zstd',
         'Connection':                'keep-alive',
         'Upgrade-Insecure-Requests': '1',
         'Sec-Fetch-Dest':            'document',
         'Sec-Fetch-Mode':            'navigate',
         'Sec-Fetch-Site':            'none',
         'Sec-Fetch-User':            '?1',
+        'sec-ch-ua':                 identity.hints.brand,
+        'sec-ch-ua-mobile':          '?0',
+        'sec-ch-ua-platform':        identity.hints.platform,
         'Cache-Control':             'max-age=0',
+        'Priority':                  'u=0, i',
       },
       agent,
       signal: ctrl.signal,
@@ -527,7 +536,7 @@ async function refreshGrailedCredentials() {
     const ctrl  = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
     const res   = await fetch('https://www.grailed.com', {
-      headers: { 'User-Agent': pick(UAS), 'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9' },
+      headers: { 'User-Agent': pick(UAS).ua, 'Accept': 'text/html', 'Accept-Language': 'en-US,en;q=0.9' },
       signal: ctrl.signal,
       redirect: 'follow',
     });
