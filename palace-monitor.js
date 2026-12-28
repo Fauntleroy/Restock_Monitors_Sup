@@ -1,5 +1,6 @@
 // Palace Skateboards Restock Monitor
 // Scrapes Hydrogen SSR HTML (turbo-stream) — Storefront GraphQL API is dead
+// Primary source: each region's /collections/new (fast, 1 page)
 // Regions: US, UK, EU, JP, AU
 
 import fetch from 'node-fetch';
@@ -38,7 +39,7 @@ const ACTIVE_REGIONS = process.env.ACTIVE_REGIONS
 
 // Quiet mode = slow polling. Wave mode (auto-engaged on any restock) = fast polling.
 // Stays in wave mode for WAVE_COOLDOWN_MS after the last restock, then drops back.
-const SLOW_POLL_MS      = Number(process.env.SLOW_POLL_MS ?? process.env.POLL_INTERVAL_MS ?? 20 * 1000);
+const SLOW_POLL_MS      = Number(process.env.SLOW_POLL_MS ?? process.env.POLL_INTERVAL_MS ?? 10 * 1000);
 const FAST_POLL_MS      = Number(process.env.FAST_POLL_MS ?? 3 * 1000);
 const WAVE_COOLDOWN_MS  = Number(process.env.WAVE_COOLDOWN_MS ?? 5 * 60 * 1000);
 const ALERT_USERNAME   = process.env.ALERT_USERNAME   || 'Lawrence · Finest Leaks';
@@ -171,9 +172,10 @@ function checkWaveStatus() {
 // Palace's Hydrogen storefront restricts all products from the public
 // Storefront API (GraphQL returns 0 products for every collection).
 // Products appear in the server-rendered HTML inside React Router's
-// turbo-stream encoding.  We scrape each region's /collections/all with
-// cursor pagination (30 products per page), decode the turbo-stream,
-// and normalise into the same shape the old GraphQL fetcher returned.
+// turbo-stream encoding.  We scrape each region's /collections/new
+// (single page, ~30 products) for fast drop detection.  Decode the
+// turbo-stream and normalise into the same shape the old GraphQL
+// fetcher returned.
 
 function decodeTurboStream(raw) {
   const data = JSON.parse(raw);
@@ -331,21 +333,6 @@ async function fetchProductsHTML(region, collectionHandle = 'all') {
   return allProducts;
 }
 
-const NEW_COLLECTION_URL = 'https://palaceskateboards.com/collections/new';
-let htmlNewCache = { products: [], fetchedAt: 0 };
-
-async function fetchNewProductsHTML() {
-  if (htmlNewCache.products.length > 0 && Date.now() - htmlNewCache.fetchedAt < 30_000) {
-    return htmlNewCache.products;
-  }
-
-  const html = await fetchPageHTML(NEW_COLLECTION_URL);
-  const { products } = scrapeProductsFromHTML(html);
-
-  htmlNewCache = { products, fetchedAt: Date.now() };
-  console.log(`[${ts()}] [HTML] Fetched ${products.length} products from /collections/new`);
-  return products;
-}
 
 // ─── RESALE CACHE ───────────────────────────────────────────────────────────
 // Resale data is fetched in bulk every 12 hours, NOT on each alert.
@@ -660,20 +647,9 @@ async function sendAlert(region, product, variants, isNew) {
 
 // ─── MONITOR LOGIC ───────────────────────────────────────────────────────────
 
-async function checkRegion(regionKey, region, htmlNewProducts = []) {
+async function checkRegion(regionKey, region) {
   try {
-    const regionProducts = await fetchProductsHTML(region);
-
-    // Merge: region "all" + UK "new" (dedup by product ID, region wins on overlap)
-    const seen = new Set(regionProducts.map(p => p.id));
-    const htmlOnly = htmlNewProducts
-      .filter(p => !seen.has(p.id))
-      .map(p => convertProductCurrency(p, region.currency));
-    const products = [...regionProducts, ...htmlOnly];
-
-    if (htmlOnly.length) {
-      console.log(`[${ts()}][${regionKey}] +${htmlOnly.length} extra from UK /new scrape`);
-    }
+    const products = await fetchProductsHTML(region, 'new');
 
     const prevRegion = snapshot[regionKey] || {};
     const newRegion = {};
@@ -716,7 +692,8 @@ async function checkRegion(regionKey, region, htmlNewProducts = []) {
     }
 
     if (Object.keys(newRegion).length > 0) {
-      snapshot[regionKey] = newRegion;
+      if (!snapshot[regionKey]) snapshot[regionKey] = {};
+      Object.assign(snapshot[regionKey], newRegion);
       saveSnapshot();
     } else {
       console.warn(`[${ts()}][${regionKey}] 0 products — keeping previous snapshot`);
@@ -745,16 +722,8 @@ async function pollCycle() {
     return WEBHOOKS[key] && !WEBHOOKS[key].startsWith('PASTE');
   });
 
-  // Fetch "new" collection via HTML scrape (shared across all regions)
-  let htmlNewProducts = [];
-  try {
-    htmlNewProducts = await fetchNewProductsHTML();
-  } catch (err) {
-    console.warn(`[${ts()}] [HTML] Scrape failed: ${err.message}`);
-  }
-
   for (const [key, region] of regionsToCheck) {
-    await checkRegion(key, region, htmlNewProducts);
+    await checkRegion(key, region);
   }
 }
 
