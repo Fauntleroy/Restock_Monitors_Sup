@@ -363,14 +363,15 @@ async function fetchAllProducts(region) {
     const url = `${region.baseUrl}/collections/${collection}?page=${page}`;
     let html;
     let fetchError;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    const maxAttempts = Number(process.env.MAX_FETCH_ATTEMPTS ?? 5);
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         html = await fetchPage(url);
         fetchError = null;
         break;
       } catch (err) {
         fetchError = err;
-        if (attempt < 3) {
+        if (attempt < maxAttempts) {
           const delay = (err.message && err.message.startsWith('Blocked:')) ? 1000 : 3000;
           console.warn(`[${ts()}][${region.webhookKey}] Page ${page} attempt ${attempt} ${err.message?.startsWith('Blocked:') ? 'blocked' : 'failed'} — retrying on fresh IP in ${delay/1000}s...`);
           await new Promise(r => setTimeout(r, delay));
@@ -378,7 +379,7 @@ async function fetchAllProducts(region) {
       }
     }
     if (fetchError) {
-      console.error(`[${ts()}][${region.webhookKey}] Page ${page} failed after 3 attempts: ${fetchError.message}`);
+      console.error(`[${ts()}][${region.webhookKey}] Page ${page} failed after ${maxAttempts} attempts: ${fetchError.message}`);
       // Primary collection ('all') failing = no trustworthy data → hard incomplete.
       // A supplemental collection (e.g. 'shoes', whose items are also in 'all')
       // failing must NOT block the snapshot commit — that's what kept the
