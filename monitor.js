@@ -238,6 +238,12 @@ const proxyPool = (() => {
 
 // ─── FETCH PAGE ──────────────────────────────────────────────────────────────
 
+function rotateProxySession(proxyUrl) {
+  const u = new URL(proxyUrl);
+  u.password = decodeURIComponent(u.password) + `_session-${Math.random().toString(36).slice(2, 10)}`;
+  return u.toString();
+}
+
 async function fetchPage(url) {
   // PROXY_MODE controls when we burn IPRoyal bandwidth:
   //   "always"    (default) — use proxy on every request
@@ -247,7 +253,7 @@ async function fetchPage(url) {
   const proxyMode = (process.env.PROXY_MODE || 'always').toLowerCase();
   const useProxy = proxyMode === 'always' || (proxyMode === 'wave-only' && inWave);
   const proxy = useProxy ? proxyPool.next() : null;
-  const agent = proxy ? new HttpsProxyAgent(proxy.url) : undefined;
+  const agent = proxy ? new HttpsProxyAgent(rotateProxySession(proxy.url)) : undefined;
   const ctrl  = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT);
 
